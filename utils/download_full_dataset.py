@@ -7,5 +7,5 @@ snapshot_download(
     repo_id="Lingpenghaha/Sonarsweep_dataset",
     repo_type="dataset",
     allow_patterns="vfov12hfov60",
-    local_dir="data"
+    local_dir="/data/jl/data/sonarsweep/"
 )
