@@ -7,6 +7,7 @@ from .submodule import *
 
 from .inverse_warp import warp_camera_to_sonar
 from .recover_depth import compute_depth_norm_from_plane
+from .plane_geometry import sonar_plane_normal
 import numpy as np
 
 def convtext(in_planes, out_planes, kernel_size = 3, stride = 1, dilation = 1):
@@ -19,30 +20,29 @@ def convtext(in_planes, out_planes, kernel_size = 3, stride = 1, dilation = 1):
 class PSNet(nn.Module):
     def __init__(self, nlabel=48, mindepth=0.5, label_factor=1.05, alpha=np.deg2rad(45)):
         super(PSNet, self).__init__()
-        self.nlabel = nlabel
+        self.nlabel = nlabel # 候选平面数量
  
         # Register mindepth and label_factor as buffers
-        self.register_buffer('mindepth', torch.tensor(mindepth, dtype=torch.float32))
-        self.register_buffer('label_factor', torch.tensor(label_factor, dtype=torch.float32))
+        self.register_buffer('mindepth', torch.tensor(mindepth, dtype=torch.float32)) # 最小深度值，第一个候选平面深度
+        self.register_buffer('label_factor', torch.tensor(label_factor, dtype=torch.float32)) # 相邻平面深度缩放因子
             
         
         # Register the candidate plane depths.
         self.register_buffer('depths', 
             torch.tensor([mindepth * label_factor**i for i in range(nlabel)], 
-                        dtype=torch.float32))
+                        dtype=torch.float32)) # 候选平面深度值
         
         # Register the plane angle.
-        self.register_buffer('alpha',
+        self.register_buffer('alpha', # 候选平面倾角参数
             torch.tensor(alpha, dtype=torch.float32))
         
         # Register the plane normal.
-        self.register_buffer('n_s',
-            torch.tensor([0, torch.sin(self.alpha), torch.cos(self.alpha)], 
-                        dtype=torch.float32).unsqueeze(-1))
+        self.register_buffer('n_s', # 候选平面法向量，yz平面内法向量，alpha是和z轴夹角
+            sonar_plane_normal(self.alpha).unsqueeze(-1))
         
         self.rgb_feature_extraction = feature_extraction()
         self.sonar_feature_extraction = feature_extraction()
-
+        
         self.convs = nn.Sequential(
             convtext(33, 128, 3, 1, 1), # dilation
             convtext(128, 128, 3, 1, 2),
@@ -126,13 +126,16 @@ class PSNet(nn.Module):
                 nn.init.constant_(m.bias, 0)
     
     def forward(self, cam_img_var, sonar_rect_img_var, K_var, T_sonar_from_cam_var, distance_range_var, theta_range_var):  # reference + j * targets
+        # T_sonar_from_cam_var is a legacy name: P_c = R @ P_s + t (sonar -> camera).
         
         # We downsample sonar feature by 2 so we need to change K accordingly (please refer to the model/submodule.py)
         scale_factor = 2
         K_cam_scaled = K_var.clone()
         K_cam_scaled[:, :2, :] /= scale_factor
-        
+
+        # 提取相机特征，实际输入是单通道灰度图
         rgb_img_feature = self.rgb_feature_extraction(cam_img_var)  # torch.Size([1, 3, 480, 640])  =>  torch.Size([1, 32, 120, 160])
+        # 提取声呐特征，与相机分支结构相同、权重独立
         sonar_feature   = self.sonar_feature_extraction(sonar_rect_img_var)
 
         # Cost shape
@@ -149,7 +152,7 @@ class PSNet(nn.Module):
             cost[:, :warped_sonar_feature.size()[1], i, :,:] = rgb_img_feature
             cost[:, warped_sonar_feature.size()[1]:, i, :,:] = warped_sonar_feature
 
-            
+        # 3D卷积处理多层匹配结果    
         cost = cost.contiguous()
         cost0 = self.dres0(cost)
         cost0 = self.dres1(cost0) + cost0
@@ -158,23 +161,27 @@ class PSNet(nn.Module):
         cost0 = self.dres4(cost0) + cost0
         costs = self.classify(cost0)  # half
 
-        
+        # 相机特征进一步细化每层得分
         costss = torch.zeros((rgb_img_feature.size()[0], 1, self.nlabel,  rgb_img_feature.size()[2],  rgb_img_feature.size()[3])).cuda()
         for i in range(self.nlabel):
             costt = costs[:, :, i, :, :]
-            costss[:, :, i, :, :] = self.convs(torch.cat([rgb_img_feature, costt],1)) + costt
+            costss[:, :, i, :, :] = self.convs(torch.cat([rgb_img_feature, costt],1)) + costt 
 
         ##################################################
+        # 初步得分上采样到原输入尺寸后，沿候选层维度做 softmax，得到每个像素属于各候选平面的概率分布
+        # DisparityRegression分别计算各候选平面的深度和方差，方差单位是层索引的平方，不是米平方
         costs = F.upsample(costs, [self.nlabel,cam_img_var.size()[2],cam_img_var.size()[3]], mode='trilinear')
         costs = torch.squeeze(costs,1)
         pred0_probability = F.softmax(costs, dim=1, dtype=torch.float32)  # convert cost volume to probability distribution
         pred0, variance0 = DisparityRegression(self.nlabel)(pred0_probability) # give depth plane index
-        
+
+        # 细化后的得分同样处理
         costss = F.upsample(costss, [self.nlabel,cam_img_var.size()[2],cam_img_var.size()[3]], mode='trilinear')
         costss = torch.squeeze(costss,1)
         pred_probability = F.softmax(costss, dim=1, dtype=torch.float32)
         pred, variance = DisparityRegression(self.nlabel)(pred_probability) # torch.Size([B, 64, 480, 640])
         
+        # 将候选平面索引转换为深度值
         depth0_pseudo_plane = self.mindepth * self.label_factor**(pred0.unsqueeze(1))          # need to recover depth from plane index
         depth0 = compute_depth_norm_from_plane(depth0_pseudo_plane, K_var, T_sonar_from_cam_var, self.n_s, self.alpha)
         

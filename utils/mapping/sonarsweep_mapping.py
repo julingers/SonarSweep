@@ -18,7 +18,7 @@ def native_fusion(repo, build):
     source = source[source.index("void confidence_fusion(") :]
     # Forward splatting writes shared destination pixels; serial execution avoids races.
     source = "\n".join(
-        s for s in source.splitlines() if not s.startswith("#pragma omp")
+        s for s in source.splitlines() if not s.startswith("#pragma omp") # Remove OpenMP pragmas to avoid race conditions
     )
     # All depth_refs have already been warped into ReferenceFrame, including initial_f.
     source = source.replace(

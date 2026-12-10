@@ -43,6 +43,7 @@ class RetrieveFolder(data.Dataset):
         for scene in self.scenes:
             intrinsics = np.genfromtxt(scene/'cropped_cam_intrinsic.txt').astype(np.float32).reshape((3, 3))
             T_cam = np.genfromtxt(scene/'cam_right_pose.txt').astype(np.float32).reshape((4, 4))
+            # Legacy filename/name: stored transform maps sonar -> right camera.
             T_sonar_from_cam = np.genfromtxt(scene/'T_camright2sonar.txt').astype(np.float32).reshape((4, 4))
             distance_range,_,_,theta_range,_,_,_ = np.genfromtxt(scene/'sonar_intrinsic.txt')
             # cam_img = scene.files('cropped_cam_right.png')[0]
@@ -117,6 +118,7 @@ class RetrieveFolderFull(data.Dataset):
         for scene in self.scenes:
             intrinsics = np.genfromtxt(scene/'cropped_cam_intrinsic.txt').astype(np.float32).reshape((3, 3))
             T_cam = np.genfromtxt(scene/'cam_right_pose.txt').astype(np.float32).reshape((4, 4))
+            # Legacy filename/name: stored transform maps sonar -> right camera.
             T_sonar_from_cam = np.genfromtxt(scene/'T_camright2sonar.txt').astype(np.float32).reshape((4, 4))
             distance_range,_,_,theta_range,_,_,_ = np.genfromtxt(scene/'sonar_intrinsic.txt')
             # cam_img = scene.files('cropped_cam_right.png')[0]

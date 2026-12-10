@@ -7,8 +7,8 @@ def compute_depth_norm_from_plane(sonar_plane_dist, K_c, T_cs, n_s, alpha_rad):
         sonar_plane_dist (torch.Tensor): Estimated sonar plane distance d*(u, v),
             shaped [B, 1, H, W].
         K_c (torch.Tensor): Camera intrinsics, shaped [B, 3, 3].
-        T_cs (torch.Tensor): Transform from camera to sonar coordinates, shaped
-            [B, 4, 4].
+        T_cs (torch.Tensor): Transform from sonar to camera coordinates,
+            P_c = R_cs @ P_s + t_cs, shaped [B, 4, 4].
         n_s (torch.Tensor): Plane normal in sonar coordinates, shaped [B, 3, 1].
         alpha_rad (float or torch.Tensor): Plane tilt angle in radians.
 
@@ -20,7 +20,7 @@ def compute_depth_norm_from_plane(sonar_plane_dist, K_c, T_cs, n_s, alpha_rad):
     dtype = sonar_plane_dist.dtype
     B, _, H, W = sonar_plane_dist.shape
 
-    # Extract R_cs and t_cs from the 4x4 transform.
+    # Sonar -> camera: P_c = R_cs @ P_s + t_cs.
     R_cs = T_cs[:, :3, :3]  # Shape: [B, 3, 3]
     t_cs = T_cs[:, :3, 3:4] # Shape: [B, 3, 1]
 
@@ -48,7 +48,8 @@ def compute_depth_norm_from_plane(sonar_plane_dist, K_c, T_cs, n_s, alpha_rad):
     # Ray-direction norm, used as the geometric scale factor.
     ray_norm = torch.linalg.norm(cam_ray_dir, ord=2, dim=1, keepdim=True) # [B, 1, H*W]
     
-    # Compute camera depth Z_c.
+    # Transform n_s^T P_s = d*sin(alpha) into camera coordinates:
+    # (R_cs n_s)^T P_c = d*sin(alpha) + (R_cs n_s)^T t_cs.
     plane_normal_cam = R_cs @ n_s                                    # [B, 3, 1]
     plane_offset = plane_normal_cam.transpose(1, 2) @ t_cs           # [B, 1, 1]
     

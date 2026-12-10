@@ -123,6 +123,7 @@ class feature_extraction(nn.Module):
 class DisparityRegression(nn.Module):
     def __init__(self, maxdisp, device='cuda'):
         super(DisparityRegression, self).__init__()
+        # 候选层编号及其平方
         # Create disparity values d: [0, 1, 2, ...].
         disp_values = torch.arange(maxdisp, dtype=torch.float32, device=device).view(1, maxdisp, 1, 1)
         self.register_buffer('disp', disp_values)
@@ -131,17 +132,17 @@ class DisparityRegression(nn.Module):
         disp_sq_values = disp_values ** 2
         self.register_buffer('disp_sq', disp_sq_values)
 
-    def forward(self, x):
+    def forward(self, x): # 输入为概率分布 P(d)
         # x is the softmax output, i.e. probability volume P(d).
         # Shape: [B, D, H, W].
         
-        # Compute expectation E[d] = sum(d * P(d)).
+        # Compute expectation E[d] = sum(d * P(d)). 期望=概率X编号的加权和
         disparity = torch.sum(x * self.disp, 1)
 
-        # Compute E[d^2] = sum(d^2 * P(d)).
+        # Compute E[d^2] = sum(d^2 * P(d)). 概率X编号的平方加权和
         disparity_sq_expectation = torch.sum(x * self.disp_sq, 1)
         
-        # Compute variance Var(d) = E[d^2] - E[d]^2.
+        # Compute variance Var(d) = E[d^2] - E[d]^2. 方差计算公式，方差单位是层索引的平方，不是米平方
         variance = disparity_sq_expectation - disparity.pow(2)
 
         # Return disparity expectation and uncertainty variance, both [B, H, W].

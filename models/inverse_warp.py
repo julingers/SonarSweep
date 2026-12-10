@@ -2,6 +2,7 @@ from __future__ import division
 import torch
 import torch.nn.functional as F
 import numpy as np
+from .plane_geometry import sonar_plane_normal
 pixel_coords = None
 
 
@@ -14,7 +15,8 @@ def warp_camera_to_sonar(sonar_rect, K_cam, T_sonar_from_cam, target_shape,
     Args:
         sonar_rect (torch.Tensor): Source sonar feature maps. [B, C, H_s, W_s]
         K_cam (torch.Tensor): Camera intrinsic matrices. [B, 3, 3]
-        T_sonar_from_cam (torch.Tensor): Transformation matrices. [B, 4, 4]
+        T_sonar_from_cam (torch.Tensor): Legacy name for sonar -> camera
+            transforms: P_c = R @ P_s + t. Shape: [B, 4, 4].
         target_shape (tuple): The (height, width) of the target warped image.
         depth (torch.Tensor): Depth parameters. [B]
         distance_range (float): Sonar max distance range.
@@ -75,7 +77,8 @@ def transform_cam_grid_to_sonar_coords(target_shape, K_cam, T_sonar_from_cam,
     Args:
         target_shape (tuple): The (height, width) of the target camera image.
         K_cam (torch.Tensor): Camera intrinsic matrix. Shape: [B, 3, 3] or [3, 3].
-        T_sonar_from_cam (torch.Tensor): Transformation matrix. Shape: [B, 4, 4] or [4, 4].
+        T_sonar_from_cam (torch.Tensor): Legacy name for sonar -> camera
+            transforms: P_c = R @ P_s + t. Shape: [B, 4, 4] or [4, 4].
         depth (torch.Tensor): Depth parameter of the plane. Shape: [B] or scalar.
         distance_range (float): Max distance range of the sonar (scalar, shared across batch).
         theta_range (float): Angular range (degrees) of the sonar (scalar, shared across batch).
@@ -119,10 +122,10 @@ def transform_cam_grid_to_sonar_coords(target_shape, K_cam, T_sonar_from_cam,
     num_pixels = u_flat.shape[0]
 
     # 2. Precompute batch-compatible constants.
+    # Legacy variable names below; R and t actually map sonar -> camera.
     R_sonar_from_cam = T_sonar_from_cam[:, :3, :3]       # Shape: [B, 3, 3]
     t_sonar_from_cam = T_sonar_from_cam[:, :3, 3:4]     # Shape: [B, 3, 1]
 
-    cos_alpha = torch.cos(alpha) # Shape: [B]
     sin_alpha = torch.sin(alpha) # Shape: [B]
 
     M = K_cam @ R_sonar_from_cam  # Shape: [B, 3, 3]
@@ -137,7 +140,7 @@ def transform_cam_grid_to_sonar_coords(target_shape, K_cam, T_sonar_from_cam,
     b_sys = torch.zeros((B, num_pixels, 3, 1), dtype=dtype, device=device)
 
     # Equation A: plane constraint.
-    plane_eq_row = torch.stack([torch.zeros_like(alpha), cos_alpha, sin_alpha], dim=1) # Shape: [B, 3]
+    plane_eq_row = sonar_plane_normal(alpha) # Shape: [B, 3]
     A_sys[:, :, 0, :] = plane_eq_row[:, None, :] # Broadcast [B, 1, 3] to [B, H*W, 3]
     b_sys[:, :, 0, 0] = depth * sin_alpha # Broadcast [B] to [B, H*W]
 
@@ -206,15 +209,15 @@ def transform_cam_pixel_to_sonar_coords(uv_coord, K_cam, T_sonar_from_cam,
     # 1. Extract parameters and precompute constants.
     u, v = uv_coord
     
-    # Extract extrinsic rotation R and translation t.
+    # Legacy variable names below; P_c = R @ P_s + t (sonar -> camera).
     R_sonar_from_cam = T_sonar_from_cam[:3, :3]
     t_sonar_from_cam = T_sonar_from_cam[:3, 3]
 
 
     # Precompute M and C.
-    # M = K₂ * R₂₁ in our derivation
+    # Project sonar-frame points into the camera: p ~ K_cam @ (R @ P_s + t).
     M = K_cam @ R_sonar_from_cam 
-    # C = K₂ * t₂₁ in our derivation
+    # Camera-projection translation term.
     C = K_cam @ t_sonar_from_cam
 
     m1, m2, m3 = M[0, :], M[1, :], M[2, :]
@@ -225,7 +228,8 @@ def transform_cam_pixel_to_sonar_coords(uv_coord, K_cam, T_sonar_from_cam,
     b_sys = torch.zeros((3, 1), dtype=dtype, device=device)
 
     # Equation A: plane constraint.
-    A_sys[0, :] = torch.tensor([0, torch.cos(alpha_rad), torch.sin(alpha_rad)], dtype=dtype, device=device)
+    alpha_rad = torch.as_tensor(alpha_rad, dtype=dtype, device=device)
+    A_sys[0, :] = sonar_plane_normal(alpha_rad)
     b_sys[0] = depth * torch.sin(alpha_rad)
 
     # Equation B: u projection constraint.
