@@ -110,7 +110,10 @@ frame. The error panel uses finite prediction values and GT in the configured
 valid range; errors above 0.5 m saturate. MAE describes the raw prediction, not
 fused-map accuracy. Depth colors are fixed to 0–5 m for the default run.
 
-Both maps share the exact perspective camera and framing; the final orbit keeps
+Both maps share the exact perspective camera and framing. The camera fits both
+complete maps, their trajectory and camera frusta to fill the map panels, while
+reserving space for the panel footers. The original sensor and depth/error panels
+are retained. The view stays fixed during mapping; the final orbit keeps
 sensor images at the last reference frame and labels that hold explicitly.
 Historical points are accumulated as weighted 2 cm voxel means. RGB texture gets
 the same fixed display gamma on both sides. Frames are rendered with NumPy
@@ -118,3 +121,82 @@ perspective projection and per-pixel nearest-depth selection, then composed with
 OpenCV and streamed to ffmpeg. No graphics display, VTK, or GPU is required.
 Trajectory/frustum overlays are drawn on top for visibility. A 1 m grid is a
 visual reference plane, not an estimated seabed.
+
+## Quantitative map evaluation
+
+```bash
+python3 utils/mapping/evaluate_mapping.py
+# Short validation run / alternate distance thresholds:
+python3 utils/mapping/evaluate_mapping.py --max-frames 20 --output /tmp/map-eval
+python3 utils/mapping/evaluate_mapping.py --thresholds 0.02 0.05 0.10
+# Analytical metric tests:
+python3 -m unittest discover -s utils/mapping -p 'test_evaluate_mapping.py' -v
+```
+
+Requires NumPy, SciPy and OpenCV (already listed in the project requirements), plus
+fused caches generated with `--save-frames`. No C++ compilation is needed during
+evaluation. Paths and depth limits default to `pred/metadata.json`; `--data` and
+`--predictions` can override input roots. The default output directory is
+`analysis_output/mapping/evaluation/`.
+
+Reference: original `cropped_depth_right.npy` transformed by simulator poses,
+without depth fusion, smoothing or hole filling. Evaluation uses exactly the
+same middle/reference frames for the raw-prediction baseline, cached fused maps
+and GT. This prevents endpoint or trajectory coverage differences from favoring
+either candidate. All clouds use one global voxel grid (default 2 cm). Fused Z
+is converted to radial distance when checking the common valid range (0.5–5 m).
+No ICP, estimated scale or registration correction is applied.
+
+Two protocols are reported by default (`--domain both`):
+
+- `gt-valid`: only candidate pixels whose corresponding original GT pixel is
+  valid are evaluated. Missing/invalid predictions do **not** remove GT reference
+  points, so incomplete predictions are still penalized by recall.
+- `independent`: candidates keep all their own valid points, including pixels
+  without valid GT. This exposes unsupported predictions, although some points
+  without GT evidence cannot be conclusively classified as incorrect.
+
+`raw` directly accumulates predicted depths; `fused` accumulates cached five-view
+fusion outputs. Neither candidate uses GT to fill or correct predicted depths.
+The GT-valid support mask is for evaluation only, not part of deployed mapping.
+
+Outputs:
+
+- `metrics.csv`: one row per domain/method/distance threshold. Distances in metres;
+  precision, recall and F-score are fractions in [0,1].
+- `metrics.json`: settings, exact reference-frame IDs, per-frame validity counts,
+  directed distance mean/median/RMSE/P95/max and threshold scores.
+- `reference_raw_gt.ply`: the unfused GT reference cloud.
+- `{domain}/{raw,fused}/map.ply`: evaluated RGB cloud.
+- `accuracy_error.ply`: candidate points colored by distance to nearest GT point.
+- `completeness_error.ply`: GT points colored by distance to nearest candidate.
+- `distances.npz`: the two full directed distance arrays, matching the point order
+  in the evaluated map / reference PLY respectively.
+- `error_legend.png`: fixed shared blue-to-red error scale, default 0–10 cm.
+
+Accuracy is mean candidate-to-GT nearest-neighbor Euclidean distance;
+completeness is mean GT-to-candidate distance. P95 is reported in each direction.
+`chamfer_l1_mean_m` is **half the sum of these two means**, not squared Chamfer.
+Thresholds use `distance <= threshold`; F-score is the harmonic mean of precision
+and recall. An empty prediction has zero threshold scores and undefined distance
+means (JSON null), never a perfect score. An empty GT reference is an error.
+
+This is a point-to-point comparison against observed GT geometry, not against
+unseen scene surfaces or a simulator mesh. Voxel sampling affects scores,
+especially at the 2 cm threshold. Use the same voxel setting for comparisons.
+
+To instead treat the existing dashboard GT **fused map** as reference and directly
+evaluate the existing predicted fused map:
+
+```bash
+python3 utils/mapping/evaluate_mapping.py --reference fused-map
+```
+
+This reads `gt/map.ply` and `pred/map.ply` exactly, without extra masking,
+revoxelization, ICP or scale alignment. It verifies matching mapping settings,
+reference frame IDs and point counts; reports include SHA-256 hashes of both
+source maps. Output goes to `evaluation_fused_gt/` so previous raw-GT evaluation
+results are preserved. It exports `metrics.json`, `metrics.csv`, `distances.npz`
+and the two directed error-colored PLY clouds (fixed 0–10 cm color range by
+default). The GT reference in this mode has itself undergone five-frame fusion,
+hole filling, smoothing and voxel averaging; it is not the raw-depth reference.

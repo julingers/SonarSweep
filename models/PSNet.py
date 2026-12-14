@@ -140,7 +140,7 @@ class PSNet(nn.Module):
 
         # Cost shape
         # Batch   feature_channel   label/layers   width   height
-        cost = torch.zeros((rgb_img_feature.size()[0], rgb_img_feature.size()[1]*2, self.nlabel,  rgb_img_feature.size()[2],  rgb_img_feature.size()[3])).cuda()
+        cost = rgb_img_feature.new_zeros((rgb_img_feature.size()[0], rgb_img_feature.size()[1]*2, self.nlabel, rgb_img_feature.size()[2], rgb_img_feature.size()[3]))
         
         for i, depth in enumerate(self.depths):
             
@@ -162,7 +162,7 @@ class PSNet(nn.Module):
         costs = self.classify(cost0)  # half
 
         # 相机特征进一步细化每层得分
-        costss = torch.zeros((rgb_img_feature.size()[0], 1, self.nlabel,  rgb_img_feature.size()[2],  rgb_img_feature.size()[3])).cuda()
+        costss = rgb_img_feature.new_zeros((rgb_img_feature.size()[0], 1, self.nlabel, rgb_img_feature.size()[2], rgb_img_feature.size()[3]))
         for i in range(self.nlabel):
             costt = costs[:, :, i, :, :]
             costss[:, :, i, :, :] = self.convs(torch.cat([rgb_img_feature, costt],1)) + costt 
@@ -173,13 +173,13 @@ class PSNet(nn.Module):
         costs = F.upsample(costs, [self.nlabel,cam_img_var.size()[2],cam_img_var.size()[3]], mode='trilinear')
         costs = torch.squeeze(costs,1)
         pred0_probability = F.softmax(costs, dim=1, dtype=torch.float32)  # convert cost volume to probability distribution
-        pred0, variance0 = DisparityRegression(self.nlabel)(pred0_probability) # give depth plane index
+        pred0, variance0 = DisparityRegression(self.nlabel, device=pred0_probability.device)(pred0_probability) # give depth plane index
 
         # 细化后的得分同样处理
         costss = F.upsample(costss, [self.nlabel,cam_img_var.size()[2],cam_img_var.size()[3]], mode='trilinear')
         costss = torch.squeeze(costss,1)
         pred_probability = F.softmax(costss, dim=1, dtype=torch.float32)
-        pred, variance = DisparityRegression(self.nlabel)(pred_probability) # torch.Size([B, 64, 480, 640])
+        pred, variance = DisparityRegression(self.nlabel, device=pred_probability.device)(pred_probability) # torch.Size([B, 64, 480, 640])
         
         # 将候选平面索引转换为深度值
         depth0_pseudo_plane = self.mindepth * self.label_factor**(pred0.unsqueeze(1))          # need to recover depth from plane index

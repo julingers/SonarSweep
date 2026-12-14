@@ -116,7 +116,7 @@ def main():
     dpsnet = PSNet(nlabel, mindepth, label_factor, args.alpha).to(device)
     
     pretrained_model_path = args.pretrained_dps
-    weights = torch.load(pretrained_model_path)
+    weights = torch.load(pretrained_model_path, map_location=device)
     
     
     dpsnet.load_state_dict(weights['state_dict'])

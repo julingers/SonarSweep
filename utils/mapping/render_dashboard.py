@@ -114,7 +114,7 @@ class MapAccumulator:
 
 
 class Perspective:
-    def __init__(self, center, radius, width=924, height=530, angle=-60):
+    def __init__(self, center, radius, width=924, height=530, angle=-60, framing=None):
         azimuth, elevation = np.deg2rad([angle, 38])
         outward = np.array(
             [
@@ -131,13 +131,25 @@ class Perspective:
         self.rotation = np.column_stack((right, up, forward))
         self.width, self.height = width, height
         self.focal = min(width * 0.85, height * 1.32)
+        self.offset = np.array([width / 2, height / 2])
+        if framing is not None:
+            camera = (np.asarray(framing) - self.eye) @ self.rotation
+            if np.any(camera[:, 2] <= 0):
+                raise ValueError("Framing points must be in front of the display camera")
+            normalized = camera[:, :2] / camera[:, 2:]
+            low, high = normalized.min(axis=0), normalized.max(axis=0)
+            span = np.maximum(high - low, 1e-5)
+            # Fill each viewport while keeping the footer and pose overlays clear.
+            self.focal = min(width * 0.90 / span[0], height * 0.84 / span[1])
+            midpoint = (low + high) / 2
+            self.offset += [-self.focal * midpoint[0], self.focal * midpoint[1] - 12]
 
     def project(self, points):
         camera = (np.asarray(points) - self.eye) @ self.rotation
         z = camera[:, 2]
         xy = camera[:, :2] / np.maximum(z[:, None], 1e-5) * self.focal
-        xy[:, 0] += self.width / 2
-        xy[:, 1] = self.height / 2 - xy[:, 1]
+        xy[:, 0] += self.offset[0]
+        xy[:, 1] = self.offset[1] - xy[:, 1]
         return xy, z
 
     def lines(self, canvas, points, edges, color, thickness=1):
@@ -359,11 +371,22 @@ def main():
         pose = np.loadtxt(sample / "cam_right_pose.txt") @ BODY_FROM_OPTICAL
         reference_poses.append(pose)
     union = np.concatenate(
-        [read_ply(args.mapping / mode / "map.ply")[::4] for mode in ("pred", "gt")]
+        [read_ply(args.mapping / mode / "map.ply") for mode in ("pred", "gt")]
         + [np.array([pose[:3, 3] for pose in reference_poses])]
     )
     lo, hi = np.min(union, axis=0), np.max(union, axis=0)
     center, radius = (lo + hi) / 2, max(np.linalg.norm(hi - lo) / 2, 0.5)
+    # Fit both maps, every pose and each camera frustum together; do not zoom
+    # either comparison independently. Keep this camera fixed during mapping.
+    first_sample = data / "vfov12hfov60_test" / names[frames[0]]
+    fit_K = np.loadtxt(first_sample / "cropped_cam_intrinsic.txt")
+    fit_shape = np.load(
+        args.mapping / "pred" / "fused_depth" / f"{frames[0]:04d}.npy"
+    ).shape
+    union = np.concatenate(
+        [union] + [frustum(pose, fit_K, fit_shape) for pose in reference_poses]
+    )
+    fixed_projection = Perspective(center, radius, framing=union)
     output = args.output or args.mapping / "dashboard.mp4"
     output.parent.mkdir(parents=True, exist_ok=True)
     command = [
@@ -499,7 +522,7 @@ def main():
                 0.36,
                 MUTED,
             )
-            projection = Perspective(center, radius)
+            projection = fixed_projection
             for j, acc in enumerate(accumulators):
                 base[160:690, 24 + j * 948 : 948 + j * 948] = draw_map(
                     acc, currents[j], projection, trail, K, shape, center, radius
@@ -526,7 +549,8 @@ def main():
         for orbit in range(orbit_frames):
             result = base.copy()
             projection = Perspective(
-                center, radius, angle=-60 + 360 * (orbit + 1) / orbit_frames
+                center, radius, angle=-60 + 360 * (orbit + 1) / orbit_frames,
+                framing=union,
             )
             for j, acc in enumerate(accumulators):
                 result[160:690, 24 + j * 948 : 948 + j * 948] = draw_map(
@@ -553,6 +577,7 @@ def main():
                 "mapping_frames": len(frames),
                 "orbit_frames": orbit_frames,
                 "shared_camera": True,
+                "map_framing": "joint fit of full maps, trajectory and camera frusta",
                 "voxel_m": m["voxel"],
                 "pose_source": "simulator GT, optical coordinate conversion applied",
                 "frames": manifest,
